@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "colab-vision-studio-mcp"
+version = "1.0.0"
+description = "Universal one-click MCP service to run mainstream open-source AI vision & post-production models on Google Colab GPUs (Cutout/Segmentation/Depth: BiRefNet, RMBG-1.4, SAM 2.1, Depth Anything V2; Enhancement & Interpolation: Real-ESRGAN x2/x4/anime, Swin2SR, RIFE v4.25; Talking-Head Lip-Sync: LatentSync 1.5, MuseTalk 1.5)."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "Julius" }]
+keywords = [
+  "mcp",
+  "google-colab",
+  "vision",
+  "segmentation",
+  "background-removal",
+  "birefnet",
+  "rmbg",
+  "sam2",
+  "depth-anything",
+  "super-resolution",
+  "realesrgan",
+  "swin2sr",
+  "rife",
+  "frame-interpolation",
+  "lipsync",
+  "latentsync",
+  "musetalk",
+]
+dependencies = [
+  "google-colab-cli>=0.8.0",
+]
+
+[project.scripts]
+colab-vision-studio-mcp = "colab_vision_studio.mcp_server:main"
+colab-vision-studio = "colab_vision_studio.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

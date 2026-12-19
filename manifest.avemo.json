@@ -1,0 +1,400 @@
+{
+  "schemaVersion": "1",
+  "slug": "colab-vision-studio",
+  "version": "1.0.0",
+  "name": "Colab Vision & Enhance Studio",
+  "summary": "Open-source AI vision & post-production on Google Colab GPUs: Cutout/SAM 2.1/Depth (BiRefNet, RMBG-1.4, Depth Anything V2), SR/FPS (Real-ESRGAN, Swin2SR, RIFE v4.25), and Lip-Sync (LatentSync 1.5, MuseTalk 1.5).",
+  "description": "Run mainstream open-source Cutout/Segmentation/Depth, Image & Video Super-Resolution / Frame Interpolation, and Talking-Head Lip-Sync models on Google Colab GPUs from macOS, Linux, or Windows with zero local cloning.\n\n### 3 Core Vision & Post-Production Modalities in One Unified Service (All Built-in Presets Ungated!)\n- **Cutout, Segmentation & Depth (`vision_segment`)**: `birefnet` & `birefnet-portrait` (SOTA hair-level RGBA PNG cutout), `rmbg-1.4` (fast background removal), `sam2-hiera-large` & `sam2-hiera-base-plus` (Meta SAM 2.1 promptable points/box/auto segmentation for images & MP4 video via native Transformers), `depth-anything-v2-large` & `depth-anything-v2-small` (crisp grayscale or inferno/turbo colorized depth maps).\n- **Image & Video Enhancement (`vision_enhance`)**: `realesrgan-x4`, `realesrgan-x2`, `realesrgan-anime` (official weights via modern `spandrel` tiled GPU inference — no broken `basicsr`, preserves alpha & video audio), `swin2sr-x4` (native Transformers tiled restoration), `rife-v4.25` (smooth 2x/4x/60fps optical-flow video frame interpolation preserving audio).\n- **Talking-Head Lip-Sync (`vision_lipsync`)**: `latentsync-1.5` (ByteDance diffusion lip-sync) & `musetalk-1.5` (TME Lyra Lab real-time dubbing with `bbox_shift`) — accepts portrait MP4 videos OR still portrait images (auto-converted to 25fps MP4) + spoken audio.\n\n### One-Time Prerequisites\n1. Install [uv](https://docs.astral.sh/uv/) (`uvx` in PATH). `google-colab-cli` is bundled automatically.\n2. Sign in to Google Colab once in a terminal: `uvx --from google-colab-cli colab --auth oauth2 sessions`.\n3. All built-in open-source vision presets are ungated and work without an `HF_TOKEN` (provide `hfToken` only if loading gated custom repos).",
+  "category": "automation",
+  "tags": [
+    "vision",
+    "segmentation",
+    "birefnet",
+    "sam2",
+    "depth",
+    "upscale",
+    "realesrgan",
+    "rife",
+    "lipsync",
+    "google-colab"
+  ],
+  "homepageUrl": "https://github.com/juliusyolo/colab-vision-studio-mcp",
+  "docsUrl": "https://github.com/juliusyolo/colab-vision-studio-mcp#readme",
+  "driver": {
+    "kind": "mcp",
+    "transport": "stdio",
+    "command": "uvx",
+    "timeoutMs": 120000,
+    "args": [
+      "--quiet",
+      "--from",
+      "git+https://github.com/juliusyolo/colab-vision-studio-mcp@v1.0.0",
+      "colab-vision-studio-mcp"
+    ],
+    "env": {
+      "COLAB_VISION_SEGMENT_MODEL": "{{config.defaultSegmentModel}}",
+      "COLAB_VISION_ENHANCE_MODEL": "{{config.defaultEnhanceModel}}",
+      "COLAB_VISION_LIPSYNC_MODEL": "{{config.defaultLipsyncModel}}",
+      "COLAB_VISION_SESSION": "{{config.sessionName}}",
+      "COLAB_GPU": "{{config.defaultGpu}}",
+      "COLAB_HIGH_MEM": "{{config.highMem}}",
+      "COLAB_GPU_FALLBACK_ORDER": "{{config.gpuFallbackOrder}}",
+      "COLAB_VISION_OUTPUT_DIR": "{{config.outputDir}}",
+      "COLAB_AUTH_MODE": "{{config.authMode}}",
+      "HF_TOKEN": "{{secret.hfToken}}"
+    }
+  },
+  "configSchema": {
+    "defaultSegmentModel": {
+      "label": "Default Cutout / Segment / Depth Model",
+      "description": "Default preset used when `model` is omitted in `vision_segment`.",
+      "type": "string",
+      "enum": [
+        "birefnet",
+        "birefnet-portrait",
+        "rmbg-1.4",
+        "sam2-hiera-large",
+        "sam2-hiera-base-plus",
+        "depth-anything-v2-large",
+        "depth-anything-v2-small",
+        "demo"
+      ],
+      "required": false,
+      "defaultValue": "birefnet"
+    },
+    "defaultEnhanceModel": {
+      "label": "Default Enhancement / SR / RIFE Model",
+      "description": "Default preset used when `model` is omitted in `vision_enhance`.",
+      "type": "string",
+      "enum": [
+        "realesrgan-x4",
+        "realesrgan-x2",
+        "realesrgan-anime",
+        "swin2sr-x4",
+        "rife-v4.25",
+        "demo"
+      ],
+      "required": false,
+      "defaultValue": "realesrgan-x4"
+    },
+    "defaultLipsyncModel": {
+      "label": "Default Lip-Sync Model",
+      "description": "Default preset used when `model` is omitted in `vision_lipsync`.",
+      "type": "string",
+      "enum": [
+        "latentsync-1.5",
+        "musetalk-1.5",
+        "demo"
+      ],
+      "required": false,
+      "defaultValue": "latentsync-1.5"
+    },
+    "defaultGpu": {
+      "label": "Default GPU",
+      "description": "Preferred Colab GPU: AUTO (smart capacity fallback L4 -> A100 -> T4), H100, A100, L4, G4, T4, or CPU.",
+      "type": "string",
+      "enum": ["AUTO", "H100", "A100", "L4", "G4", "T4", "CPU"],
+      "required": false,
+      "defaultValue": "AUTO"
+    },
+    "highMem": {
+      "label": "High-RAM Runtime",
+      "description": "Prefer High-RAM Colab runtime (recommended for SAM 2.1 video tracking and LatentSync 1.5).",
+      "type": "boolean",
+      "required": false,
+      "defaultValue": true
+    },
+    "gpuFallbackOrder": {
+      "label": "AUTO GPU Fallback Order",
+      "description": "Comma-separated GPU:hm fallback list walked on Colab HTTP 503 capacity errors.",
+      "type": "string",
+      "required": false,
+      "defaultValue": "L4:hm,L4,A100:hm,T4:hm,T4"
+    },
+    "sessionName": {
+      "label": "Session Name",
+      "description": "Persistent Colab session name reused to keep downloaded vision weights warm.",
+      "type": "string",
+      "required": false,
+      "defaultValue": "colab-vision-studio"
+    },
+    "outputDir": {
+      "label": "Output Directory",
+      "description": "Local directory where processed cutout, upscaled, interpolated, and lip-synced media files are saved.",
+      "type": "string",
+      "required": false,
+      "defaultValue": "~/colab-vision-outputs"
+    },
+    "authMode": {
+      "label": "Colab Auth Mode",
+      "description": "Google Colab CLI auth mode: oauth2 (browser sign-in) or adc (gcloud ADC).",
+      "type": "string",
+      "enum": ["oauth2", "adc"],
+      "required": false,
+      "defaultValue": "oauth2"
+    }
+  },
+  "secretsSchema": {
+    "hfToken": {
+      "label": "Hugging Face Token (HF_TOKEN)",
+      "description": "Optional Read Token (only needed for gated custom Hugging Face repos; all built-in vision presets are ungated).",
+      "required": false
+    }
+  },
+  "actions": [
+    {
+      "name": "vision_list_models",
+      "description": "List built-in open-source Cutout/Segmentation/Depth, Enhancement/RIFE, and Lip-Sync models (optionally filtered by task).",
+      "risk": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "task": { "type": "string", "enum": ["all", "segment", "enhance", "lipsync"] }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "vision_doctor",
+      "description": "Check Colab CLI, OAuth/ADC login, Compute Units balance, HF_TOKEN, and setup steps.",
+      "risk": "read",
+      "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+    },
+    {
+      "name": "vision_sessions",
+      "description": "List all active Google Colab sessions.",
+      "risk": "read",
+      "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+    },
+    {
+      "name": "vision_status",
+      "description": "Check Colab session status, Compute Units balance, and optional remote GPU/model cache probe.",
+      "risk": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "session_name": { "type": "string" },
+          "probe_remote": { "type": "boolean" }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "vision_start_session",
+      "description": "Provision or reuse a persistent Colab GPU VM (AUTO capacity fallback) and optionally pre-install base vision dependencies.",
+      "risk": "write",
+      "timeoutMs": 300000,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "session_name": { "type": "string" },
+          "gpu": { "type": "string", "enum": ["AUTO", "H100", "A100", "L4", "G4", "T4", "CPU"] },
+          "high_mem": { "type": "boolean" },
+          "model": {
+            "type": "string",
+            "enum": [
+              "birefnet",
+              "birefnet-portrait",
+              "rmbg-1.4",
+              "sam2-hiera-large",
+              "sam2-hiera-base-plus",
+              "depth-anything-v2-large",
+              "depth-anything-v2-small",
+              "realesrgan-x4",
+              "realesrgan-x2",
+              "realesrgan-anime",
+              "swin2sr-x4",
+              "rife-v4.25",
+              "latentsync-1.5",
+              "musetalk-1.5",
+              "demo"
+            ]
+          },
+          "warmup": { "type": "boolean" },
+          "force_recreate": { "type": "boolean" },
+          "wait_seconds": { "type": "number", "minimum": 0, "maximum": 540 }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "vision_segment",
+      "description": "Cutout, Promptable Segmentation & Depth: run BiRefNet, BiRefNet-Portrait, RMBG-1.4, Meta SAM 2.1 (points/box/auto on images & videos), or Depth Anything V2 on Google Colab GPUs.",
+      "risk": "write",
+      "timeoutMs": 600000,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "media_path": { "type": "string", "minLength": 1 },
+          "model": {
+            "type": "string",
+            "enum": [
+              "birefnet",
+              "birefnet-portrait",
+              "rmbg-1.4",
+              "sam2-hiera-large",
+              "sam2-hiera-base-plus",
+              "depth-anything-v2-large",
+              "depth-anything-v2-small",
+              "demo"
+            ]
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": { "type": "number" },
+              "minItems": 2,
+              "maxItems": 2
+            }
+          },
+          "point_labels": {
+            "type": "array",
+            "items": { "type": "integer", "enum": [0, 1] }
+          },
+          "box": {
+            "type": "array",
+            "items": { "type": "number" },
+            "minItems": 4,
+            "maxItems": 4
+          },
+          "return_mask": { "type": "boolean" },
+          "bg_color": { "type": "string" },
+          "colormap": { "type": "string", "enum": ["gray", "inferno", "turbo"] },
+          "invert_mask": { "type": "boolean" },
+          "max_resolution": { "type": "integer", "minimum": 256, "maximum": 4096 },
+          "output_format": { "type": "string", "enum": ["png", "webp", "mp4"] },
+          "output_dir": { "type": "string" },
+          "output_name": { "type": "string" },
+          "session_name": { "type": "string" },
+          "gpu": { "type": "string", "enum": ["AUTO", "H100", "A100", "L4", "G4", "T4", "CPU"] },
+          "extra_params": { "type": "object" },
+          "reload_model": { "type": "boolean" },
+          "stop_after": { "type": "boolean" },
+          "wait_seconds": { "type": "number", "minimum": 0, "maximum": 540 }
+        },
+        "required": ["media_path"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "vision_enhance",
+      "description": "Image & Video Enhancement — Super-Resolution & Frame Interpolation: upscale photos or audio-preserving MP4 videos via Real-ESRGAN (x4/x2/anime via spandrel) or Swin2SR x4, or interpolate video FPS (2x/4x/60fps) via RIFE v4.25.",
+      "risk": "write",
+      "timeoutMs": 600000,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "media_path": { "type": "string", "minLength": 1 },
+          "model": {
+            "type": "string",
+            "enum": [
+              "realesrgan-x4",
+              "realesrgan-x2",
+              "realesrgan-anime",
+              "swin2sr-x4",
+              "rife-v4.25",
+              "demo"
+            ]
+          },
+          "scale": { "type": "number", "minimum": 1, "maximum": 8 },
+          "fps_multiplier": { "type": "number", "minimum": 1, "maximum": 8 },
+          "target_fps": { "type": "number", "minimum": 1, "maximum": 240 },
+          "tile_size": { "type": "integer", "minimum": 256, "maximum": 1024 },
+          "tile_pad": { "type": "integer", "minimum": 0, "maximum": 128 },
+          "crf": { "type": "integer", "minimum": 0, "maximum": 51 },
+          "output_format": { "type": "string", "enum": ["png", "jpg", "webp", "mp4"] },
+          "output_dir": { "type": "string" },
+          "output_name": { "type": "string" },
+          "session_name": { "type": "string" },
+          "gpu": { "type": "string", "enum": ["AUTO", "H100", "A100", "L4", "G4", "T4", "CPU"] },
+          "extra_params": { "type": "object" },
+          "reload_model": { "type": "boolean" },
+          "stop_after": { "type": "boolean" },
+          "wait_seconds": { "type": "number", "minimum": 0, "maximum": 540 }
+        },
+        "required": ["media_path"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "vision_lipsync",
+      "description": "Talking-Head Lip-Sync: synchronize a portrait video or still portrait image (auto-converted to 25fps MP4) with spoken audio using ByteDance LatentSync 1.5 or TME MuseTalk 1.5.",
+      "risk": "write",
+      "timeoutMs": 600000,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "video_path": { "type": "string", "minLength": 1 },
+          "audio_path": { "type": "string", "minLength": 1 },
+          "model": {
+            "type": "string",
+            "enum": ["latentsync-1.5", "musetalk-1.5", "demo"]
+          },
+          "steps": { "type": "integer", "minimum": 5, "maximum": 100 },
+          "guidance_scale": { "type": "number", "minimum": 1, "maximum": 5 },
+          "bbox_shift": { "type": "integer", "minimum": -100, "maximum": 100 },
+          "seed": { "type": "integer" },
+          "output_dir": { "type": "string" },
+          "output_name": { "type": "string" },
+          "session_name": { "type": "string" },
+          "gpu": { "type": "string", "enum": ["AUTO", "H100", "A100", "L4", "G4", "T4", "CPU"] },
+          "extra_params": { "type": "object" },
+          "reload_model": { "type": "boolean" },
+          "stop_after": { "type": "boolean" },
+          "wait_seconds": { "type": "number", "minimum": 0, "maximum": 540 }
+        },
+        "required": ["video_path", "audio_path"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "vision_job_status",
+      "description": "Poll a running background vision job (waiting up to wait_seconds) or list recent jobs if job_id is omitted.",
+      "risk": "read",
+      "timeoutMs": 120000,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "job_id": { "type": "string" },
+          "wait_seconds": { "type": "number", "minimum": 0, "maximum": 540 }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "vision_job_cancel",
+      "description": "Cancel a running local background vision job process by job_id.",
+      "risk": "write",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "job_id": { "type": "string" } },
+        "required": ["job_id"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "vision_restart_kernel",
+      "description": "Restart the remote Colab kernel to clear VRAM and cached vision models without terminating the VM.",
+      "risk": "write",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "session_name": { "type": "string" } },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "vision_stop_session",
+      "description": "Terminate one or all active Colab GPU sessions immediately to stop Compute Units billing.",
+      "risk": "destructive",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "session_name": { "type": "string" },
+          "stop_all": { "type": "boolean" }
+        },
+        "additionalProperties": false
+      }
+    }
+  ]
+}
