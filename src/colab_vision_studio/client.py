@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -12,10 +13,12 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
+import urllib.request
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 
 from .config import VisionStudioConfig, normalize_gpu, normalize_tpu
 from .models import VISION_MODELS, list_models_payload, normalize_vision_model
@@ -160,7 +163,104 @@ def _match_any(text: str, patterns: Tuple[str, ...]) -> bool:
     return any(p in low for p in patterns)
 
 
-def _is_video_path(path: Path) -> bool:
+_VISION_EXTS = {
+    ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff",
+    ".mp4", ".mov", ".mkv", ".webm",
+    ".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aac",
+}
+_CT_TO_EXT = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/jpg": ".jpg",
+    "image/webp": ".webp",
+    "image/bmp": ".bmp",
+    "image/tiff": ".tiff",
+    "video/mp4": ".mp4",
+    "video/quicktime": ".mov",
+    "video/webm": ".webm",
+    "audio/wav": ".wav",
+    "audio/x-wav": ".wav",
+    "audio/mpeg": ".mp3",
+    "audio/flac": ".flac",
+    "audio/ogg": ".ogg",
+    "audio/mp4": ".m4a",
+}
+
+
+def _is_remote_public_http_url(value: Optional[str]) -> bool:
+    if not value:
+        return False
+    raw = str(value).strip()
+    if not raw.lower().startswith(("http://", "https://")):
+        return False
+    host = (urllib.parse.urlparse(raw).hostname or "").lower()
+    if not host or host in {"localhost"} or host.endswith((".local", ".internal", ".localhost")):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+        if (
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_reserved
+            or ip.is_multicast
+            or ip.is_unspecified
+        ):
+            return False
+    except ValueError:
+        pass
+    return True
+
+
+def _input_stem(src: Union[Path, str], default: str = "media") -> str:
+    if isinstance(src, str):
+        return Path(urllib.parse.urlparse(src).path).stem or default
+    return src.stem or default
+
+
+def _resolve_media_input(value: str, label: str, tmpdir: Path, default_ext: str = ".png") -> Union[Path, str]:
+    if not value or not str(value).strip():
+        raise ValueError(f"`{label}` cannot be empty.")
+    raw = str(value).strip()
+    if _is_remote_public_http_url(raw):
+        return raw
+    if raw.lower().startswith(("http://", "https://")):
+        last_exc: Optional[Exception] = None
+        data = b""
+        ctype = ""
+        for attempt in range(4):
+            req = urllib.request.Request(raw, headers={"User-Agent": "colab-vision-studio/1.0.2"})
+            try:
+                with urllib.request.urlopen(req, timeout=180) as resp:
+                    data = resp.read()
+                    ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+                last_exc = None
+                break
+            except Exception as exc:
+                last_exc = exc
+                if attempt < 3:
+                    time.sleep(1.5 * (attempt + 1))
+        if last_exc is not None:
+            raise ColabVisionError(f"Failed to download {label} URL: {last_exc}") from last_exc
+        if not data:
+            raise ColabVisionError(f"Downloaded {label} URL is empty.")
+        url_path = Path(urllib.parse.urlparse(raw).path)
+        ext = url_path.suffix.lower()
+        if ext not in _VISION_EXTS:
+            ext = _CT_TO_EXT.get(ctype, default_ext)
+        stem = _sanitize_slug(url_path.stem or label, 20)
+        dest = tmpdir / f"{stem}{ext}"
+        dest.write_bytes(data)
+        return dest
+    p = Path(os.path.expanduser(raw)).resolve()
+    if not p.is_file():
+        raise FileNotFoundError(f"{label} not found: {p}")
+    return p
+
+
+def _is_video_path(path: Union[Path, str]) -> bool:
+    if isinstance(path, str):
+        return Path(urllib.parse.urlparse(path).path).suffix.lower() in VIDEO_EXTS
     return path.suffix.lower() in VIDEO_EXTS
 
 
@@ -569,7 +669,7 @@ class ColabVisionClient:
                 timeout=90,
             )
         if need_up:
-            self._run_colab(["upload", "-s", name, str(wp), f"{self.config.remote_root}/worker.py"], timeout=120)
+            self._run_colab(["upload", "-s", name, str(wp), f"{self.config.remote_root}/worker.py"], timeout=120, retry_transient=True)
             st["remote_root"] = self.config.remote_root
             st["worker_sha256"] = whash
             st["synced_at"] = time.time()
@@ -721,7 +821,7 @@ class ColabVisionClient:
         model: str,
         merged: Dict[str, Any],
         allow_auto: bool,
-        local_uploads: List[Tuple[str, Path]],
+        local_uploads: List[Tuple[str, Union[Path, str]]],
         job_builder: Any,
     ) -> Tuple[Dict[str, Any], bool]:
         recreated = False
@@ -748,9 +848,12 @@ class ColabVisionClient:
                     self._ensure_worker(name, force=False)
                 uploaded_map: Dict[str, str] = {}
                 for key, local_p in local_uploads:
-                    r_path = f"{self.config.remote_root}/inputs/{key}_{uuid.uuid4().hex[:8]}{local_p.suffix or '.bin'}"
-                    self._run_colab(["upload", "-s", name, str(local_p), r_path], timeout=300, retry_transient=True)
-                    uploaded_map[key] = r_path
+                    if isinstance(local_p, str):
+                        uploaded_map[key] = local_p
+                    else:
+                        r_path = f"{self.config.remote_root}/inputs/{key}_{uuid.uuid4().hex[:8]}{local_p.suffix or '.bin'}"
+                        self._run_colab(["upload", "-s", name, str(local_p), r_path], timeout=300, retry_transient=True)
+                        uploaded_map[key] = r_path
                 job_payload = job_builder(uploaded_map)
                 remote_res = self._execute_worker(name, job_payload, wall_timeout=self.config.job_wall_timeout)
                 break
@@ -810,10 +913,6 @@ class ColabVisionClient:
         auto_start: Optional[bool] = None,
         stop_after: bool = False,
     ) -> Dict[str, Any]:
-        src = Path(os.path.expanduser(media_path)).resolve()
-        if not src.is_file():
-            raise FileNotFoundError(f"Input media file not found: {src}")
-
         cmodel = (
             normalize_vision_model(model, expected_task="segment")
             if model is not None
@@ -829,42 +928,44 @@ class ColabVisionClient:
         if params:
             merged.update(params)
 
-        ext = _normalize_segment_ext(merged.get("output_format"), is_video=_is_video_path(src))
         jid = uuid.uuid4().hex[:10]
-        safe_name = self._resolve_output_name(
-            prefix="seg", model=cmodel, stem=src.stem, ext=ext, jid=jid, output_name=output_name
-        )
-        remote_out = f"{self.config.remote_root}/outputs/{safe_name}"
-
         t0 = time.time()
-        with self._session_lock(name):
-            remote_res, recreated = self._run_remote_with_heal(
-                name=name,
-                gpu=cgpu,
-                model=cmodel,
-                merged=merged,
-                allow_auto=allow_auto,
-                local_uploads=[("media", src)],
-                job_builder=lambda up: {
-                    "action": "segment",
-                    "job_id": jid,
-                    "model": cmodel,
-                    "media_path": up["media"],
-                    "output_path": remote_out,
-                    "params": merged,
-                    "reload_model": reload_model,
-                },
+        with tempfile.TemporaryDirectory(prefix="colab_vision_in_") as in_tmp:
+            src = _resolve_media_input(media_path, "Input media file", Path(in_tmp), default_ext=".png")
+            ext = _normalize_segment_ext(merged.get("output_format"), is_video=_is_video_path(src))
+            safe_name = self._resolve_output_name(
+                prefix="seg", model=cmodel, stem=_input_stem(src), ext=ext, jid=jid, output_name=output_name
             )
-            r_out = str(remote_res["output_path"])
-            local_out = out_dir / os.path.basename(r_out)
-            self._run_colab(
-                ["download", "-s", name, r_out, str(local_out)],
-                timeout=300,
-                retry_transient=True,
-            )
-            if stop_after:
-                self._run_colab(["stop", "-s", name], check=False, timeout=60)
-                self._clear_sync(name)
+            remote_out = f"{self.config.remote_root}/outputs/{safe_name}"
+
+            with self._session_lock(name):
+                remote_res, recreated = self._run_remote_with_heal(
+                    name=name,
+                    gpu=cgpu,
+                    model=cmodel,
+                    merged=merged,
+                    allow_auto=allow_auto,
+                    local_uploads=[("media", src)],
+                    job_builder=lambda up: {
+                        "action": "segment",
+                        "job_id": jid,
+                        "model": cmodel,
+                        "media_path": up["media"],
+                        "output_path": remote_out,
+                        "params": merged,
+                        "reload_model": reload_model,
+                    },
+                )
+                r_out = str(remote_res["output_path"])
+                local_out = out_dir / os.path.basename(r_out)
+                self._run_colab(
+                    ["download", "-s", name, r_out, str(local_out)],
+                    timeout=300,
+                    retry_transient=True,
+                )
+                if stop_after:
+                    self._run_colab(["stop", "-s", name], check=False, timeout=60)
+                    self._clear_sync(name)
 
         return {
             "ok": True,
@@ -908,10 +1009,6 @@ class ColabVisionClient:
         auto_start: Optional[bool] = None,
         stop_after: bool = False,
     ) -> Dict[str, Any]:
-        src = Path(os.path.expanduser(media_path)).resolve()
-        if not src.is_file():
-            raise FileNotFoundError(f"Input media file not found: {src}")
-
         cmodel = (
             normalize_vision_model(model, expected_task="enhance")
             if model is not None
@@ -927,42 +1024,44 @@ class ColabVisionClient:
         if params:
             merged.update(params)
 
-        ext = _normalize_enhance_ext(merged.get("output_format"), is_video=_is_video_path(src), model=cmodel)
         jid = uuid.uuid4().hex[:10]
-        safe_name = self._resolve_output_name(
-            prefix="enh", model=cmodel, stem=src.stem, ext=ext, jid=jid, output_name=output_name
-        )
-        remote_out = f"{self.config.remote_root}/outputs/{safe_name}"
-
         t0 = time.time()
-        with self._session_lock(name):
-            remote_res, recreated = self._run_remote_with_heal(
-                name=name,
-                gpu=cgpu,
-                model=cmodel,
-                merged=merged,
-                allow_auto=allow_auto,
-                local_uploads=[("media", src)],
-                job_builder=lambda up: {
-                    "action": "enhance",
-                    "job_id": jid,
-                    "model": cmodel,
-                    "media_path": up["media"],
-                    "output_path": remote_out,
-                    "params": merged,
-                    "reload_model": reload_model,
-                },
+        with tempfile.TemporaryDirectory(prefix="colab_vision_in_") as in_tmp:
+            src = _resolve_media_input(media_path, "Input media file", Path(in_tmp), default_ext=".png")
+            ext = _normalize_enhance_ext(merged.get("output_format"), is_video=_is_video_path(src), model=cmodel)
+            safe_name = self._resolve_output_name(
+                prefix="enh", model=cmodel, stem=_input_stem(src), ext=ext, jid=jid, output_name=output_name
             )
-            r_out = str(remote_res["output_path"])
-            local_out = out_dir / os.path.basename(r_out)
-            self._run_colab(
-                ["download", "-s", name, r_out, str(local_out)],
-                timeout=300,
-                retry_transient=True,
-            )
-            if stop_after:
-                self._run_colab(["stop", "-s", name], check=False, timeout=60)
-                self._clear_sync(name)
+            remote_out = f"{self.config.remote_root}/outputs/{safe_name}"
+
+            with self._session_lock(name):
+                remote_res, recreated = self._run_remote_with_heal(
+                    name=name,
+                    gpu=cgpu,
+                    model=cmodel,
+                    merged=merged,
+                    allow_auto=allow_auto,
+                    local_uploads=[("media", src)],
+                    job_builder=lambda up: {
+                        "action": "enhance",
+                        "job_id": jid,
+                        "model": cmodel,
+                        "media_path": up["media"],
+                        "output_path": remote_out,
+                        "params": merged,
+                        "reload_model": reload_model,
+                    },
+                )
+                r_out = str(remote_res["output_path"])
+                local_out = out_dir / os.path.basename(r_out)
+                self._run_colab(
+                    ["download", "-s", name, r_out, str(local_out)],
+                    timeout=300,
+                    retry_transient=True,
+                )
+                if stop_after:
+                    self._run_colab(["stop", "-s", name], check=False, timeout=60)
+                    self._clear_sync(name)
 
         return {
             "ok": True,
@@ -1009,13 +1108,6 @@ class ColabVisionClient:
         auto_start: Optional[bool] = None,
         stop_after: bool = False,
     ) -> Dict[str, Any]:
-        vid = Path(os.path.expanduser(video_path)).resolve()
-        if not vid.is_file():
-            raise FileNotFoundError(f"Input portrait video/image file not found: {vid}")
-        aud = Path(os.path.expanduser(audio_path)).resolve()
-        if not aud.is_file():
-            raise FileNotFoundError(f"Input audio file not found: {aud}")
-
         cmodel = (
             normalize_vision_model(model, expected_task="lipsync")
             if model is not None
@@ -1032,41 +1124,45 @@ class ColabVisionClient:
             merged.update(params)
 
         jid = uuid.uuid4().hex[:10]
-        safe_name = self._resolve_output_name(
-            prefix="lip", model=cmodel, stem=vid.stem, ext=".mp4", jid=jid, output_name=output_name
-        )
-        remote_out = f"{self.config.remote_root}/outputs/{safe_name}"
-
         t0 = time.time()
-        with self._session_lock(name):
-            remote_res, recreated = self._run_remote_with_heal(
-                name=name,
-                gpu=cgpu,
-                model=cmodel,
-                merged=merged,
-                allow_auto=allow_auto,
-                local_uploads=[("video", vid), ("audio", aud)],
-                job_builder=lambda up: {
-                    "action": "lipsync",
-                    "job_id": jid,
-                    "model": cmodel,
-                    "video_path": up["video"],
-                    "audio_path": up["audio"],
-                    "output_path": remote_out,
-                    "params": merged,
-                    "reload_model": reload_model,
-                },
+        with tempfile.TemporaryDirectory(prefix="colab_vision_in_") as in_tmp:
+            in_tmp_p = Path(in_tmp)
+            vid = _resolve_media_input(video_path, "Input portrait video/image file", in_tmp_p, default_ext=".mp4")
+            aud = _resolve_media_input(audio_path, "Input audio file", in_tmp_p, default_ext=".wav")
+            safe_name = self._resolve_output_name(
+                prefix="lip", model=cmodel, stem=_input_stem(vid), ext=".mp4", jid=jid, output_name=output_name
             )
-            r_out = str(remote_res["output_path"])
-            local_out = out_dir / os.path.basename(r_out)
-            self._run_colab(
-                ["download", "-s", name, r_out, str(local_out)],
-                timeout=300,
-                retry_transient=True,
-            )
-            if stop_after:
-                self._run_colab(["stop", "-s", name], check=False, timeout=60)
-                self._clear_sync(name)
+            remote_out = f"{self.config.remote_root}/outputs/{safe_name}"
+
+            with self._session_lock(name):
+                remote_res, recreated = self._run_remote_with_heal(
+                    name=name,
+                    gpu=cgpu,
+                    model=cmodel,
+                    merged=merged,
+                    allow_auto=allow_auto,
+                    local_uploads=[("video", vid), ("audio", aud)],
+                    job_builder=lambda up: {
+                        "action": "lipsync",
+                        "job_id": jid,
+                        "model": cmodel,
+                        "video_path": up["video"],
+                        "audio_path": up["audio"],
+                        "output_path": remote_out,
+                        "params": merged,
+                        "reload_model": reload_model,
+                    },
+                )
+                r_out = str(remote_res["output_path"])
+                local_out = out_dir / os.path.basename(r_out)
+                self._run_colab(
+                    ["download", "-s", name, r_out, str(local_out)],
+                    timeout=300,
+                    retry_transient=True,
+                )
+                if stop_after:
+                    self._run_colab(["stop", "-s", name], check=False, timeout=60)
+                    self._clear_sync(name)
 
         return {
             "ok": True,

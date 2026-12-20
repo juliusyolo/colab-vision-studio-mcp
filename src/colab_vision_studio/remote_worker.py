@@ -37,6 +37,7 @@ import tempfile
 import threading
 import time
 import traceback
+import urllib.parse
 import urllib.request
 import zlib
 from pathlib import Path
@@ -2289,6 +2290,78 @@ def get_landmark_and_bbox(img_list, upperbondrange=0):
         shutil.rmtree(work_tmp, ignore_errors=True)
 
 
+def _materialize_remote_url(value: Optional[str], label: str, jid: str, default_ext: str = ".png") -> Optional[str]:
+    if not value or not str(value).strip():
+        return None
+    raw = str(value).strip()
+    if not raw.lower().startswith(("http://", "https://")):
+        return raw
+    root = os.environ.get("COLAB_VISION_REMOTE_ROOT") or "/content/colab_vision_studio_worker"
+    in_dir = Path(root) / "inputs"
+    in_dir.mkdir(parents=True, exist_ok=True)
+    ct_map = {
+        "image/png": ".png",
+        "image/jpeg": ".jpg",
+        "image/jpg": ".jpg",
+        "image/webp": ".webp",
+        "image/bmp": ".bmp",
+        "image/tiff": ".tiff",
+        "video/mp4": ".mp4",
+        "video/quicktime": ".mov",
+        "video/webm": ".webm",
+        "audio/wav": ".wav",
+        "audio/x-wav": ".wav",
+        "audio/mpeg": ".mp3",
+        "audio/flac": ".flac",
+        "audio/ogg": ".ogg",
+        "audio/mp4": ".m4a",
+    }
+    valid_exts = {
+        ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff",
+        ".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v",
+        ".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aac", ".opus",
+    }
+    last_exc: Optional[Exception] = None
+    data = b""
+    ctype = ""
+    for attempt in range(4):
+        req = urllib.request.Request(raw, headers={"User-Agent": "colab-vision-studio/1.0.2"})
+        try:
+            with urllib.request.urlopen(req, timeout=180) as resp:
+                data = resp.read()
+                ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            last_exc = None
+            break
+        except Exception as exc:
+            last_exc = exc
+            if attempt < 3:
+                time.sleep(1.5 * (attempt + 1))
+    if last_exc is not None:
+        raise RuntimeError(f"Colab worker failed to download {label} URL: {last_exc}") from last_exc
+    if not data:
+        raise RuntimeError(f"Colab worker downloaded empty {label} URL.")
+    ext = Path(urllib.parse.urlparse(raw).path).suffix.lower()
+    if ext not in valid_exts:
+        ext = ct_map.get(ctype, default_ext)
+    dest = in_dir / f"{label}_{jid}{ext}"
+    dest.write_bytes(data)
+    print(f"[colab-vision-studio] Downloaded {label} directly on Colab ({len(data)} bytes) -> {dest}", flush=True)
+    return str(dest)
+
+
+def _materialize_job_urls(job: Dict[str, Any]) -> Dict[str, Any]:
+    jid = str(job.get("job_id") or "job")
+    out = dict(job)
+    for key, label, dext in (
+        ("media_path", "media", ".png"),
+        ("video_path", "video", ".mp4"),
+        ("audio_path", "audio", ".wav"),
+    ):
+        if out.get(key):
+            out[key] = _materialize_remote_url(str(out[key]), label, jid, default_ext=dext)
+    return out
+
+
 def _run_job(job: Dict[str, Any]) -> Dict[str, Any]:
     action = str(job.get("action") or "probe").strip().lower()
     rt = probe_runtime()
@@ -2297,6 +2370,7 @@ def _run_job(job: Dict[str, Any]) -> Dict[str, Any]:
     if action == "warmup":
         _ensure_base_deps()
         return {"ok": True, "action": "warmup", "model": job.get("model"), "runtime": probe_runtime()}
+    job = _materialize_job_urls(job)
     if action == "segment":
         return _run_segment(job, rt)
     if action == "enhance":
