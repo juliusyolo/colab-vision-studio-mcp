@@ -16,6 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from colab_vision_studio import __version__  # noqa: E402
 from colab_vision_studio.config import VisionStudioConfig, parse_gpu_ladder  # noqa: E402
 from colab_vision_studio.mcp_server import TOOL_DEFINITIONS, VisionMCPServer  # noqa: E402
 from colab_vision_studio.models import VISION_MODELS, list_models_payload, normalize_vision_model  # noqa: E402
@@ -200,7 +201,7 @@ class VisionStudioUnitTests(unittest.TestCase):
         manifest = json.loads((ROOT / "manifest.avemo.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["schemaVersion"], "1")
         self.assertEqual(manifest["slug"], "colab-vision-studio")
-        self.assertEqual(manifest["version"], "1.0.0")
+        self.assertEqual(manifest["version"], __version__)
         self.assertLessEqual(len(manifest["summary"]), 240)
         self.assertLessEqual(len(manifest["tags"]), 10)
 

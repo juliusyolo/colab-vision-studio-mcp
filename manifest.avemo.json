@@ -1,7 +1,7 @@
 {
   "schemaVersion": "1",
   "slug": "colab-vision-studio",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "name": "Colab Vision & Enhance Studio",
   "summary": "Open-source AI vision & post-production on Google Colab GPUs: Cutout/SAM 2.1/Depth (BiRefNet, RMBG-1.4, Depth Anything V2), SR/FPS (Real-ESRGAN, Swin2SR, RIFE v4.25), and Lip-Sync (LatentSync 1.5, MuseTalk 1.5).",
   "description": "Run mainstream open-source Cutout/Segmentation/Depth, Image & Video Super-Resolution / Frame Interpolation, and Talking-Head Lip-Sync models on Google Colab GPUs from macOS, Linux, or Windows with zero local cloning.\n\n### 3 Core Vision & Post-Production Modalities in One Unified Service (All Built-in Presets Ungated!)\n- **Cutout, Segmentation & Depth (`vision_segment`)**: `birefnet` & `birefnet-portrait` (SOTA hair-level RGBA PNG cutout), `rmbg-1.4` (fast background removal), `sam2-hiera-large` & `sam2-hiera-base-plus` (Meta SAM 2.1 promptable points/box/auto segmentation for images & MP4 video via native Transformers), `depth-anything-v2-large` & `depth-anything-v2-small` (crisp grayscale or inferno/turbo colorized depth maps).\n- **Image & Video Enhancement (`vision_enhance`)**: `realesrgan-x4`, `realesrgan-x2`, `realesrgan-anime` (official weights via modern `spandrel` tiled GPU inference — no broken `basicsr`, preserves alpha & video audio), `swin2sr-x4` (native Transformers tiled restoration), `rife-v4.25` (smooth 2x/4x/60fps optical-flow video frame interpolation preserving audio).\n- **Talking-Head Lip-Sync (`vision_lipsync`)**: `latentsync-1.5` (ByteDance diffusion lip-sync) & `musetalk-1.5` (TME Lyra Lab real-time dubbing with `bbox_shift`) — accepts portrait MP4 videos OR still portrait images (auto-converted to 25fps MP4) + spoken audio.\n\n### One-Time Prerequisites\n1. Install [uv](https://docs.astral.sh/uv/) (`uvx` in PATH). `google-colab-cli` is bundled automatically.\n2. Sign in to Google Colab once in a terminal: `uvx --from google-colab-cli colab --auth oauth2 sessions`.\n3. All built-in open-source vision presets are ungated and work without an `HF_TOKEN` (provide `hfToken` only if loading gated custom repos).",
@@ -28,7 +28,7 @@
     "args": [
       "--quiet",
       "--from",
-      "git+https://github.com/juliusyolo/colab-vision-studio-mcp@v1.0.0",
+      "git+https://github.com/juliusyolo/colab-vision-studio-mcp@v1.0.1",
       "colab-vision-studio-mcp"
     ],
     "env": {

@@ -2066,16 +2066,113 @@ def _run_lipsync(job: Dict[str, Any], rt: Dict[str, Any]) -> Dict[str, Any]:
                 "soundfile>=0.12.1",
                 "librosa>=0.10.2",
                 "pyyaml>=6.0",
+                "face-alignment>=1.4.1",
             ]
-            if importlib.util.find_spec("diffusers") is None or importlib.util.find_spec("omegaconf") is None:
+            if (
+                importlib.util.find_spec("diffusers") is None
+                or importlib.util.find_spec("omegaconf") is None
+                or importlib.util.find_spec("face_alignment") is None
+            ):
                 _pip_install(mt_pkgs, keep_core=True)
+
+            # Patch MuseTalk preprocessing.py with a pure face-alignment 68-point iBUG
+            # landmark fallback whenever OpenMMLab `mmpose` is unavailable (e.g. Python 3.13 / CUDA 13).
             if importlib.util.find_spec("mmpose") is None:
-                _pip_install(["openmim"], keep_core=True, check=False)
-                mim_bin = shutil.which("mim")
-                if mim_bin:
-                    with _Heartbeat("installing MuseTalk OpenMMLab deps"):
-                        for pkg in ("mmengine", "mmcv>=2.0.1", "mmdet>=3.1.0", "mmpose>=1.1.0"):
-                            subprocess.run([mim_bin, "install", "-q", pkg], capture_output=True, text=True, check=False)
+                prep_py = repo_dir / "musetalk" / "utils" / "preprocessing.py"
+                if prep_py.is_file():
+                    prep_src = prep_py.read_text(encoding="utf-8", errors="ignore")
+                    if "_USE_MMPOSE" not in prep_src:
+                        prep_py.write_text(
+                            """import sys
+from os import listdir, path
+import subprocess
+import numpy as np
+import cv2
+import pickle
+import os
+import json
+import torch
+from tqdm import tqdm
+
+_USE_MMPOSE = False
+try:
+    from mmpose.apis import inference_topdown, init_model
+    from mmpose.structures import merge_data_samples
+    from face_detection import FaceAlignment as _DetFA, LandmarksType as _DetLT
+    _USE_MMPOSE = True
+except Exception:
+    _USE_MMPOSE = False
+
+device = "cuda" if torch.cuda.is_available() else "cpu"
+coord_placeholder = (0.0, 0.0, 0.0, 0.0)
+
+if _USE_MMPOSE:
+    config_file = './musetalk/utils/dwpose/rtmpose-l_8xb32-270e_coco-ubody-wholebody-384x288.py'
+    checkpoint_file = './models/dwpose/dw-ll_ucoco_384.pth'
+    model = init_model(config_file, checkpoint_file, device=torch.device(device))
+    fa = _DetFA(_DetLT._2D, flip_input=False, device=device)
+else:
+    import face_alignment
+    _lt = getattr(face_alignment.LandmarksType, "TWO_D", None) or getattr(face_alignment.LandmarksType, "_2D")
+    _fa68 = face_alignment.FaceAlignment(_lt, flip_input=False, device=device)
+
+def resize_landmark(landmark, w, h, new_w, new_h):
+    landmark_norm = landmark / [w, h]
+    return landmark_norm * [new_w, new_h]
+
+def read_imgs(img_list):
+    frames = []
+    for img_path in tqdm(img_list):
+        frames.append(cv2.imread(img_path))
+    return frames
+
+def _extract_68_and_bbox(frame_bgr):
+    if _USE_MMPOSE:
+        results = inference_topdown(model, frame_bgr)
+        results = merge_data_samples(results)
+        face_land_mark = results.pred_instances.keypoints[0][23:91].astype(np.int32)
+        bbox = fa.get_detections_for_batch(np.asarray([frame_bgr]))
+        return face_land_mark, (bbox[0] if bbox else None)
+    frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
+    preds = _fa68.get_landmarks_from_image(frame_rgb)
+    if not preds:
+        return None, None
+    lm = np.asarray(preds[0], dtype=np.int32)
+    return lm, (int(np.min(lm[:, 0])), int(np.min(lm[:, 1])), int(np.max(lm[:, 0])), int(np.max(lm[:, 1])))
+
+def get_bbox_range(img_list, upperbondrange=0):
+    frames = read_imgs(img_list)
+    minus_vals, plus_vals = [], []
+    for frame in tqdm(frames):
+        lm, f = _extract_68_and_bbox(frame)
+        if f is None or lm is None:
+            continue
+        minus_vals.append((lm[30] - lm[29])[1])
+        plus_vals.append((lm[29] - lm[28])[1])
+    if not minus_vals:
+        return f"Total frame:「{len(frames)}」 no face detected"
+    return f"Total frame:「{len(frames)}」 Manually adjust range : [ -{int(sum(minus_vals)/len(minus_vals))}~{int(sum(plus_vals)/len(plus_vals))} ] , the current value: {upperbondrange}"
+
+def get_landmark_and_bbox(img_list, upperbondrange=0):
+    frames = read_imgs(img_list)
+    coords_list = []
+    for frame in tqdm(frames):
+        lm, f = _extract_68_and_bbox(frame)
+        if f is None or lm is None:
+            coords_list.append(coord_placeholder)
+            continue
+        half_face_coord = lm[29].copy()
+        if upperbondrange != 0:
+            half_face_coord[1] = upperbondrange + half_face_coord[1]
+        half_face_dist = np.max(lm[:, 1]) - half_face_coord[1]
+        upper_bond = max(0, int(half_face_coord[1] - half_face_dist))
+        f_landmark = (int(np.min(lm[:, 0])), int(upper_bond), int(np.max(lm[:, 0])), int(np.max(lm[:, 1])))
+        x1, y1, x2, y2 = f_landmark
+        coords_list.append(f if (y2 - y1 <= 0 or x2 - x1 <= 0 or x1 < 0) else f_landmark)
+    return coords_list, frames
+""",
+                            encoding="utf-8",
+                        )
 
             unet_path = models_dir / "musetalkV15" / "unet.pth"
             unet_cfg = models_dir / "musetalkV15" / "musetalk.json"
@@ -2105,12 +2202,13 @@ def _run_lipsync(job: Dict[str, Any], rt: Dict[str, Any]) -> Dict[str, Any]:
                         allow_patterns=["config.json", "pytorch_model.bin", "preprocessor_config.json"],
                         token=tok,
                     )
-                    snapshot_download(
-                        repo_id="yzd-v/DWPose",
-                        local_dir=str(models_dir / "dwpose"),
-                        allow_patterns=["dw-ll_ucoco_384.pth"],
-                        token=tok,
-                    )
+                    if importlib.util.find_spec("mmpose") is not None:
+                        snapshot_download(
+                            repo_id="yzd-v/DWPose",
+                            local_dir=str(models_dir / "dwpose"),
+                            allow_patterns=["dw-ll_ucoco_384.pth"],
+                            token=tok,
+                        )
                     snapshot_download(
                         repo_id="ByteDance/LatentSync",
                         local_dir=str(models_dir / "syncnet"),
@@ -2157,6 +2255,7 @@ def _run_lipsync(job: Dict[str, Any], rt: Dict[str, Any]) -> Dict[str, Any]:
             ]
             env = dict(os.environ)
             env["PYTHONPATH"] = f"{repo_dir}{os.pathsep}{env.get('PYTHONPATH', '')}".rstrip(os.pathsep)
+            env["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = "1"
             with _Heartbeat("running MuseTalk 1.5 inference"):
                 proc = subprocess.run(cmd, cwd=str(repo_dir), env=env, capture_output=True, text=True, check=False)
 
